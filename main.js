@@ -2,49 +2,50 @@ const { Plugin, Setting, App, PluginSettingTab, TFolder } = require("obsidian");
 
 class DynamicNodeSizePlugin extends Plugin {
     async onload() {
-        // Load settings first
+        const graphs = new Map();
+        this.graphs = graphs;
         await this.loadSettings();
-        
-        // Add settings
-        this.addSettingTab(new DynamicNodeSizeSettingTab(this.app, this));
-        
-        // Store intervals to avoid stacking
-        this.graphIntervals = new Map();
+        if (this.graphs !== graphs) return;
 
-        // Register the layout change event
-        this.registerEvent(
-            this.app.workspace.on("layout-change", () => {
-                // Get all graph leaves
-                const graphLeaves = this.app.workspace.getLeavesOfType("graph");
-                for (const leaf of graphLeaves) {
-                    const view = leaf.view;
-                    if (!view) continue;
-                    // Avoid stacking intervals
-                    if (this.graphIntervals.has(view)) continue;
-                    const interval = setInterval(() => {
-                        if (view && view.renderer) {
-                            this.updateNodeSizes(view);
-                        }
-                    }, 1000);
-                    this.graphIntervals.set(view, interval);
-                }
-                // Clean up intervals for closed views
-                for (const [view, interval] of this.graphIntervals.entries()) {
-                    if (!graphLeaves.some(l => l.view === view)) {
-                        clearInterval(interval);
-                        this.graphIntervals.delete(view);
-                    }
-                }
-            })
-        );
+        this.addSettingTab(new DynamicNodeSizeSettingTab(this.app, this));
+        const sync = () => this.syncGraphs();
+        this.registerEvent(this.app.workspace.on("layout-change", sync));
+        this.app.workspace.onLayoutReady(sync);
+    }
+
+    syncGraphs() {
+        // The layout-ready callback may arrive after the plugin is disabled.
+        if (!this.graphs) return;
+        const views = new Set(this.app.workspace.getLeavesOfType("graph").map(leaf => leaf.view));
+        for (const view of this.graphs.keys()) {
+            if (!views.has(view)) this.stopGraph(view);
+        }
+        for (const view of views) {
+            if (!view || this.graphs.has(view)) continue;
+            const timer = setInterval(() => this.updateNodeSizes(view), 1000);
+            this.graphs.set(view, { timer, weights: new Map() });
+            this.updateNodeSizes(view);
+        }
+    }
+
+    stopGraph(view) {
+        const { timer, weights } = this.graphs.get(view);
+        clearInterval(timer);
+        for (const [node, saved] of weights) this.restoreWeight(node, saved);
+        this.graphs.delete(view);
+    }
+
+    restoreWeight(node, saved) {
+        // Do not undo a subsequent edit made by the renderer or a different plugin.
+        if (node.weight !== saved.applied) return;
+        if (saved.hadWeight) node.weight = saved.original;
+        else delete node.weight;
     }
 
     onunload() {
-        // Clean up all intervals
-        for (const interval of this.graphIntervals.values()) {
-            clearInterval(interval);
-        }
-        this.graphIntervals.clear();
+        if (!this.graphs) return;
+        for (const view of this.graphs.keys()) this.stopGraph(view);
+        this.graphs = null;
     }
 
     // Helper to check if a file should be excluded
@@ -127,31 +128,36 @@ class DynamicNodeSizePlugin extends Plugin {
     }
 
     updateNodeSizes(view) {
-        const { renderer } = view;
-        if (!renderer) return;
+        const graph = this.graphs?.get(view);
+        if (!graph) return;
+        const { sizeMultiplier, multiplierScale, maxSize } = this.settings;
+        const next = new Map();
 
-        const multiplier = this.settings?.sizeMultiplier || 1.0;
-        const multiplierScale = this.settings?.multiplierScale || 1.0;
-        const maxSize = this.settings?.maxSize || 50;
-
-        renderer.nodes.forEach(node => {
+        view.renderer?.nodes?.forEach(node => {
             const file = this.app.vault.getFileByPath(node.id);
             if (!file || this.isExcluded(file)) return;
 
-            // Check if there's a manual node_size in frontmatter first
-            const fileCache = this.app.metadataCache.getFileCache(file);
-            const manualSize = fileCache?.frontmatter?.node_size;
+            const manual = this.app.metadataCache.getFileCache(file)?.frontmatter?.node_size;
+            const requested = typeof manual === 'string' ? Number(manual) : manual;
+            const weight = Number.isFinite(requested) && requested > 0
+                ? requested
+                : Math.max(1, Math.min(this.calculateTotalConnectedNodes(node.id)
+                    * sizeMultiplier * multiplierScale, maxSize));
 
-            if (manualSize) {
-                // Use manual size if specified
-                node.weight = manualSize;
-            } else {
-                // Calculate dynamic size based on connected nodes
-                const totalConnected = this.calculateTotalConnectedNodes(node.id);
-                const calculatedSize = Math.min(totalConnected * multiplier * multiplierScale, maxSize);
-                node.weight = Math.max(calculatedSize, 1); // Minimum size of 1
+            // If Obsidian recalculated the weight, keep its latest value for restoration.
+            let saved = graph.weights.get(node);
+            if (!saved || node.weight !== saved.applied) {
+                saved = { original: node.weight, hadWeight: Object.prototype.hasOwnProperty.call(node, 'weight') };
             }
+            saved.applied = weight;
+            next.set(node, saved);
+            if (node.weight !== weight) node.weight = weight;
         });
+
+        for (const [node, saved] of graph.weights) {
+            if (!next.has(node)) this.restoreWeight(node, saved);
+        }
+        graph.weights = next;
     }
 
     async loadSettings() {
