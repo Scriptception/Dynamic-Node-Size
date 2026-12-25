@@ -64,9 +64,13 @@ class DynamicNodeSizePlugin extends Plugin {
             const basename = file.basename;
             for (const title of excludeTitles) {
                 if (title.startsWith('/') && title.endsWith('/')) {
-                    // Regex
-                    const regex = new RegExp(title.slice(1, -1));
-                    if (regex.test(basename)) return true;
+                    // Settings refresh on each keystroke, including incomplete patterns.
+                    if (title.length === 1) continue;
+                    try {
+                        if (new RegExp(title.slice(1, -1)).test(basename)) return true;
+                    } catch (error) {
+                        if (!(error instanceof SyntaxError)) throw error;
+                    }
                 } else {
                     if (basename === title) return true;
                 }
@@ -74,57 +78,51 @@ class DynamicNodeSizePlugin extends Plugin {
         }
         // Tag exclusion (frontmatter tags only)
         if (excludeTags.length > 0) {
-            const cache = this.app.metadataCache.getFileCache(file);
-            let tags = [];
-            if (cache?.frontmatter?.tags) {
-                if (Array.isArray(cache.frontmatter.tags)) {
-                    tags = cache.frontmatter.tags;
-                } else if (typeof cache.frontmatter.tags === 'string') {
-                    tags = cache.frontmatter.tags.split(/[, ]+/).map(t => t.replace(/^#/, ''));
-                }
+            const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+            if (!frontmatter) return false;
+            const normalize = tag => typeof tag === 'string' ? tag.trim().replace(/^#/, '') : '';
+            const tags = new Set();
+            if (Array.isArray(frontmatter.tags)) {
+                for (const tag of frontmatter.tags) tags.add(normalize(tag));
+            } else if (typeof frontmatter.tags === 'string') {
+                for (const tag of frontmatter.tags.split(/[, ]+/)) tags.add(normalize(tag));
             }
-            if (cache?.frontmatter) {
-                for (const key of Object.keys(cache.frontmatter)) {
-                    if (key === 'tags' || key === 'tag') continue;
-                    if (typeof cache.frontmatter[key] === 'string' && cache.frontmatter[key].startsWith('#')) {
-                        tags.push(cache.frontmatter[key].replace(/^#/, ''));
-                    }
-                }
+            for (const [key, value] of Object.entries(frontmatter)) {
+                if (key === 'tags' || key === 'tag') continue;
+                if (typeof value === 'string' && value.startsWith('#')) tags.add(normalize(value));
             }
-            for (const tag of excludeTags) {
-                if (tags.includes(tag)) return true;
-            }
+            tags.delete('');
+            return excludeTags.some(tag => tags.has(normalize(tag)));
         }
         return false;
     }
 
-    // Calculate total connected nodes including children recursively
+    // Visit each file at its shortest distance, independent of link order.
     calculateTotalConnectedNodes(nodeId, visited = new Set(), currentDepth = 0) {
-        if (visited.has(nodeId)) {
-            return 0;
-        }
+        if (visited.has(nodeId)) return 0;
         visited.add(nodeId);
-
-        const file = this.app.vault.getFileByPath(nodeId);
-        if (!file || this.isExcluded(file)) {
-            return 0;
-        }
-
-        // Check if we've reached the maximum depth
         const maxDepth = this.settings?.maxDepth || 3;
-        if (currentDepth >= maxDepth) {
-            return 1; // Count only the current node, don't go deeper
+        let totalConnected = 0;
+        let frontier = [nodeId];
+
+        while (frontier.length) {
+            const next = [];
+            for (const path of frontier) {
+                const file = this.app.vault.getFileByPath(path);
+                if (!file || this.isExcluded(file)) continue;
+                totalConnected++;
+                if (currentDepth >= maxDepth) continue;
+
+                const links = this.app.metadataCache.resolvedLinks[file.path] || {};
+                for (const linkedPath of Object.keys(links)) {
+                    if (visited.has(linkedPath)) continue;
+                    visited.add(linkedPath);
+                    next.push(linkedPath);
+                }
+            }
+            frontier = next;
+            currentDepth++;
         }
-
-        // Get all links from this file
-        const links = this.app.metadataCache.resolvedLinks[file.path] || {};
-        let totalConnected = 1; // Start with 1 for the current node
-
-        // Recursively count all connected nodes
-        for (const linkedPath in links) {
-            totalConnected += this.calculateTotalConnectedNodes(linkedPath, visited, currentDepth + 1);
-        }
-
         return totalConnected;
     }
 
