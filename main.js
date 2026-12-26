@@ -1,5 +1,12 @@
 const { Plugin, Setting, App, PluginSettingTab, TFolder } = require("obsidian");
 
+const DEFAULT_SIZE_SETTINGS = {
+    sizeMultiplier: 2,
+    multiplierScale: 1,
+    maxSize: 50,
+    maxDepth: 3
+};
+
 class DynamicNodeSizePlugin extends Plugin {
     async onload() {
         // Load settings first
@@ -157,11 +164,7 @@ class DynamicNodeSizePlugin extends Plugin {
     }
 
     async loadSettings() {
-        this.settings = Object.assign({}, {
-            sizeMultiplier: 2,
-            multiplierScale: 1,
-            maxSize: 50,
-            maxDepth: 3,
+        this.settings = Object.assign({}, DEFAULT_SIZE_SETTINGS, {
             excludeFolders: [],
             excludeTitles: [],
             excludeTags: []
@@ -187,152 +190,25 @@ class DynamicNodeSizeSettingTab extends PluginSettingTab {
         containerEl.createEl('h2', { text: 'Dynamic Node Size Settings' });
         containerEl.createEl('h3', { text: 'Node Size Controls' });
 
-        new Setting(containerEl)
-            .setName('Size Multiplier')
-            .setDesc('Multiplier for calculating node size based on connected nodes. Higher values make nodes larger. (default: 2)')
-            .addText(text => text
-                .setPlaceholder('2')
-                .setValue(this.plugin.settings?.sizeMultiplier?.toString() || '2')
-                .onChange(async (value) => {
-                    const numValue = parseInt(value);
-                    if (!isNaN(numValue) && numValue >= 1 && numValue <= 10) {
-                        this.plugin.settings.sizeMultiplier = numValue;
-                        await this.plugin.saveSettings();
-                        refreshAllGraphViews(this.plugin);
-                    }
-                }));
-
-        new Setting(containerEl)
-            .setName('Multiplier Scale')
-            .setDesc('Additional scale factor applied to the calculated node size for fine-tuning. (default: 1)')
-            .addText(text => text
-                .setPlaceholder('1')
-                .setValue(this.plugin.settings?.multiplierScale?.toString() || '1')
-                .onChange(async (value) => {
-                    const numValue = parseInt(value);
-                    if (!isNaN(numValue) && numValue >= 1 && numValue <= 5) {
-                        this.plugin.settings.multiplierScale = numValue;
-                        await this.plugin.saveSettings();
-                        refreshAllGraphViews(this.plugin);
-                    }
-                }));
-
-        new Setting(containerEl)
-            .setName('Maximum Node Size')
-            .setDesc('Maximum size a node can reach to prevent extremely large nodes. (default: 50)')
-            .addText(text => text
-                .setPlaceholder('50')
-                .setValue(this.plugin.settings?.maxSize?.toString() || '50')
-                .onChange(async (value) => {
-                    const numValue = parseInt(value);
-                    if (!isNaN(numValue) && numValue >= 10 && numValue <= 200) {
-                        this.plugin.settings.maxSize = numValue;
-                        await this.plugin.saveSettings();
-                        refreshAllGraphViews(this.plugin);
-                    }
-                }));
-
-        new Setting(containerEl)
-            .setName('Maximum Depth')
-            .setDesc('Maximum depth to traverse when calculating connected nodes. Lower values improve performance and focus on direct connections. (default: 3)')
-            .addText(text => text
-                .setPlaceholder('3')
-                .setValue(this.plugin.settings?.maxDepth?.toString() || '3')
-                .onChange(async (value) => {
-                    const numValue = parseInt(value);
-                    if (!isNaN(numValue) && numValue >= 1 && numValue <= 20) {
-                        this.plugin.settings.maxDepth = numValue;
-                        await this.plugin.saveSettings();
-                        refreshAllGraphViews(this.plugin);
-                    }
-                }));
+        this.addSizeSetting('sizeMultiplier', 'Size Multiplier',
+            'Multiplier for calculating node size based on connected nodes. Higher values make nodes larger.', 1, 10);
+        this.addSizeSetting('multiplierScale', 'Multiplier Scale',
+            'Additional scale factor applied to the calculated node size for fine-tuning.', 1, 5);
+        this.addSizeSetting('maxSize', 'Maximum Node Size',
+            'Maximum size a node can reach to prevent extremely large nodes.', 10, 200);
+        this.addSizeSetting('maxDepth', 'Maximum Depth',
+            'Maximum depth to traverse when calculating connected nodes. Lower values improve performance and focus on direct connections.', 1, 20);
 
         // Restore to Default button (number inputs)
         const restoreBtn = containerEl.createEl('button', { text: 'Restore to Default' });
         restoreBtn.style.marginTop = '1em';
-        restoreBtn.onclick = async () => {
-            this.plugin.settings.sizeMultiplier = 2;
-            this.plugin.settings.multiplierScale = 1;
-            this.plugin.settings.maxSize = 50;
-            this.plugin.settings.maxDepth = 3;
-            await this.plugin.saveSettings();
-            this.display(); // Refresh UI
-            refreshAllGraphViews(this.plugin);
+        restoreBtn.onclick = () => {
+            Object.assign(this.plugin.settings, DEFAULT_SIZE_SETTINGS);
+            return this.saveAndRedisplay();
         };
 
-        // Exclusions section
         containerEl.createEl('h3', { text: 'Exclusions' });
-
-        // Exclude Folders (better layout)
-        new Setting(containerEl)
-            .setName('Exclude Folders')
-            .setDesc('Add folders to exclude from dynamic sizing.')
-            .addButton(btn => {
-                btn.setButtonText('+ Add Folder');
-                btn.onClick(() => {
-                    if (!this.plugin.settings.excludeFolders) {
-                        this.plugin.settings.excludeFolders = [];
-                    }
-                    this.plugin.settings.excludeFolders.push('');
-                    this.plugin.saveSettings().then(() => this.display());
-                    refreshAllGraphViews(this.plugin);
-                });
-            });
-        // List folders
-        if ((this.plugin.settings.excludeFolders || []).length > 0) {
-            this.plugin.settings.excludeFolders.forEach((folder, idx) => {
-                const s = new Setting(containerEl)
-                    .addSearch((cb) => {
-                        new FolderSuggest(this.app, cb.inputEl);
-                        cb.setPlaceholder('Folder')
-                          .setValue(folder)
-                          .onChange(async (newFolder) => {
-                              this.plugin.settings.excludeFolders[idx] = newFolder.trim();
-                              await this.plugin.saveSettings();
-                              refreshAllGraphViews(this.plugin);
-                          });
-                    })
-                    .addExtraButton((cb) => {
-                        cb.setIcon('up-chevron-glyph')
-                          .setTooltip('Move up')
-                          .onClick(async () => {
-                              if (idx > 0) {
-                                  const temp = this.plugin.settings.excludeFolders[idx];
-                                  this.plugin.settings.excludeFolders[idx] = this.plugin.settings.excludeFolders[idx - 1];
-                                  this.plugin.settings.excludeFolders[idx - 1] = temp;
-                                  await this.plugin.saveSettings();
-                                  this.display();
-                                  refreshAllGraphViews(this.plugin);
-                              }
-                          });
-                    })
-                    .addExtraButton((cb) => {
-                        cb.setIcon('down-chevron-glyph')
-                          .setTooltip('Move down')
-                          .onClick(async () => {
-                              if (idx < this.plugin.settings.excludeFolders.length - 1) {
-                                  const temp = this.plugin.settings.excludeFolders[idx];
-                                  this.plugin.settings.excludeFolders[idx] = this.plugin.settings.excludeFolders[idx + 1];
-                                  this.plugin.settings.excludeFolders[idx + 1] = temp;
-                                  await this.plugin.saveSettings();
-                                  this.display();
-                                  refreshAllGraphViews(this.plugin);
-                              }
-                          });
-                    })
-                    .addExtraButton((cb) => {
-                        cb.setIcon('cross')
-                          .setTooltip('Delete')
-                          .onClick(async () => {
-                              this.plugin.settings.excludeFolders.splice(idx, 1);
-                              await this.plugin.saveSettings();
-                              this.display();
-                              refreshAllGraphViews(this.plugin);
-                          });
-                    });
-                s.infoEl.remove();
-            });
-        }
+        this.addExclusionList('excludeFolders', 'Folder', FolderSuggest);
 
         // Exclude Page Titles (text area)
         new Setting(containerEl)
@@ -348,76 +224,89 @@ class DynamicNodeSizeSettingTab extends PluginSettingTab {
                 .inputEl.setAttr('rows', 2)
             );
 
-        // Exclude Tags (better layout)
-        new Setting(containerEl)
-            .setName('Exclude Tags')
-            .setDesc('Add tags to exclude from dynamic sizing.')
-            .addButton(btn => {
-                btn.setButtonText('+ Add Tag');
-                btn.onClick(() => {
-                    if (!this.plugin.settings.excludeTags) {
-                        this.plugin.settings.excludeTags = [];
+        this.addExclusionList('excludeTags', 'Tag', TagSuggest);
+    }
+
+    async saveAndRedisplay() {
+        await this.plugin.saveSettings();
+        this.display();
+        refreshAllGraphViews(this.plugin);
+    }
+
+    addSizeSetting(key, name, description, min, max) {
+        const defaultValue = DEFAULT_SIZE_SETTINGS[key].toString();
+        new Setting(this.containerEl)
+            .setName(name)
+            .setDesc(`${description} (default: ${defaultValue})`)
+            .addText(text => text
+                .setPlaceholder(defaultValue)
+                .setValue(this.plugin.settings?.[key]?.toString() || defaultValue)
+                .onChange(async (value) => {
+                    const numValue = parseInt(value);
+                    if (numValue >= min && numValue <= max) {
+                        this.plugin.settings[key] = numValue;
+                        await this.plugin.saveSettings();
+                        refreshAllGraphViews(this.plugin);
                     }
-                    this.plugin.settings.excludeTags.push('');
-                    this.plugin.saveSettings().then(() => this.display());
-                    refreshAllGraphViews(this.plugin);
+                }));
+    }
+
+    addExclusionList(key, label, SuggestClass) {
+        const { containerEl, plugin } = this;
+        new Setting(containerEl)
+            .setName(`Exclude ${label}s`)
+            .setDesc(`Add ${label.toLowerCase()}s to exclude from dynamic sizing.`)
+            .addButton(btn => {
+                btn.setButtonText(`+ Add ${label}`);
+                btn.onClick(() => {
+                    if (!plugin.settings[key]) plugin.settings[key] = [];
+                    plugin.settings[key].push('');
+                    // Adding a row refreshes the graph immediately, before the redraw.
+                    plugin.saveSettings().then(() => this.display());
+                    refreshAllGraphViews(plugin);
                 });
             });
-        // List tags
-        if ((this.plugin.settings.excludeTags || []).length > 0) {
-            this.plugin.settings.excludeTags.forEach((tag, idx) => {
-                const s = new Setting(containerEl)
-                    .addSearch((cb) => {
-                        new TagSuggest(this.app, cb.inputEl);
-                        cb.setPlaceholder('Tag')
-                          .setValue(tag)
-                          .onChange(async (newTag) => {
-                              this.plugin.settings.excludeTags[idx] = newTag.trim();
-                              await this.plugin.saveSettings();
-                              refreshAllGraphViews(this.plugin);
-                          });
-                    })
-                    .addExtraButton((cb) => {
-                        cb.setIcon('up-chevron-glyph')
-                          .setTooltip('Move up')
-                          .onClick(async () => {
-                              if (idx > 0) {
-                                  const temp = this.plugin.settings.excludeTags[idx];
-                                  this.plugin.settings.excludeTags[idx] = this.plugin.settings.excludeTags[idx - 1];
-                                  this.plugin.settings.excludeTags[idx - 1] = temp;
-                                  await this.plugin.saveSettings();
-                                  this.display();
-                                  refreshAllGraphViews(this.plugin);
-                              }
-                          });
-                    })
-                    .addExtraButton((cb) => {
-                        cb.setIcon('down-chevron-glyph')
-                          .setTooltip('Move down')
-                          .onClick(async () => {
-                              if (idx < this.plugin.settings.excludeTags.length - 1) {
-                                  const temp = this.plugin.settings.excludeTags[idx];
-                                  this.plugin.settings.excludeTags[idx] = this.plugin.settings.excludeTags[idx + 1];
-                                  this.plugin.settings.excludeTags[idx + 1] = temp;
-                                  await this.plugin.saveSettings();
-                                  this.display();
-                                  refreshAllGraphViews(this.plugin);
-                              }
-                          });
-                    })
-                    .addExtraButton((cb) => {
-                        cb.setIcon('cross')
-                          .setTooltip('Delete')
-                          .onClick(async () => {
-                              this.plugin.settings.excludeTags.splice(idx, 1);
-                              await this.plugin.saveSettings();
-                              this.display();
-                              refreshAllGraphViews(this.plugin);
-                          });
-                    });
-                s.infoEl.remove();
-            });
-        }
+
+        if (!plugin.settings[key]?.length) return;
+        plugin.settings[key].forEach((value, idx) => {
+            const move = (target) => {
+                const items = plugin.settings[key];
+                [items[idx], items[target]] = [items[target], items[idx]];
+                return this.saveAndRedisplay();
+            };
+
+            const row = new Setting(containerEl)
+                .addSearch(cb => {
+                    new SuggestClass(this.app, cb.inputEl);
+                    cb.setPlaceholder(label)
+                      .setValue(value)
+                      .onChange(async (input) => {
+                          plugin.settings[key][idx] = input.trim();
+                          await plugin.saveSettings();
+                          refreshAllGraphViews(plugin);
+                      });
+                })
+                .addExtraButton(cb => cb
+                    .setIcon('up-chevron-glyph')
+                    .setTooltip('Move up')
+                    .onClick(async () => {
+                        if (idx > 0) await move(idx - 1);
+                    }))
+                .addExtraButton(cb => cb
+                    .setIcon('down-chevron-glyph')
+                    .setTooltip('Move down')
+                    .onClick(async () => {
+                        if (idx < plugin.settings[key].length - 1) await move(idx + 1);
+                    }))
+                .addExtraButton(cb => cb
+                    .setIcon('cross')
+                    .setTooltip('Delete')
+                    .onClick(() => {
+                        plugin.settings[key].splice(idx, 1);
+                        return this.saveAndRedisplay();
+                    }));
+            row.infoEl.remove();
+        });
     }
 }
 
@@ -517,14 +406,7 @@ class FolderSuggest extends TextInputSuggest {
     }
 
     selectSuggestion(file) {
-        this.inputEl.value = file.path;
-        if (this.inputEl.trigger) {
-            this.inputEl.trigger('input');
-        } else {
-            // Fallback for when trigger is not available
-            this.inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        this.close();
+        super.selectSuggestion(file.path);
     }
 }
 
@@ -556,21 +438,6 @@ class TagSuggest extends TextInputSuggest {
             }
         });
         return tagMatch;
-    }
-
-    renderSuggestion(tag, el) {
-        el.setText(tag);
-    }
-
-    selectSuggestion(tag) {
-        this.inputEl.value = tag;
-        if (this.inputEl.trigger) {
-            this.inputEl.trigger('input');
-        } else {
-            // Fallback for when trigger is not available
-            this.inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        this.close();
     }
 }
 
